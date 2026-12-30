@@ -76,12 +76,24 @@ namespace GameRes.Formats.Elf
             return new ArcFile (file, this, dir);
         }
 
+        /// <summary>
+        /// Open entry, unpacking LZSS data marked by a leading 'P' byte.
+        /// </summary>
+        /// <remarks>
+        /// The GUI previews images on a worker thread and other files on the UI thread, so this
+        /// method runs concurrently while the user scrolls.  It must not read through
+        /// <c>arc.File.View</c>: that window is shared and remaps itself on demand, which can
+        /// unmap memory under the other thread and kill the process with an access violation.
+        /// Each stream created below owns a private view of the file.
+        /// </remarks>
         public override Stream OpenEntry (ArcFile arc, Entry entry)
         {
-            if (entry.Size < 2 || arc.File.View.ReadByte (entry.Offset) != 0x50)
-                return base.OpenEntry (arc, entry);
-            using (var input = arc.File.CreateStream (entry.Offset+1, entry.Size-1))
+            var input = arc.File.CreateStream (entry.Offset, entry.Size, entry.Name);
+            if (entry.Size < 2 || input.PeekByte() != 'P')
+                return input;
+            using (input)
             {
+                input.Position = 1; // skip the marker
                 var data = LzssUnpack (input, (int)entry.Size-1);
                 return new BinMemoryStream (data.GetBuffer(), 0, (int)data.Length, entry.Name);
             }
