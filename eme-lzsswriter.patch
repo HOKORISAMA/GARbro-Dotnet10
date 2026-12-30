@@ -1,0 +1,125 @@
+diff --git a/ArcFormats/EmonEngine/ArcEME.cs b/ArcFormats/EmonEngine/ArcEME.cs
+index 472ed2b..842e724 100644
+--- a/ArcFormats/EmonEngine/ArcEME.cs
++++ b/ArcFormats/EmonEngine/ArcEME.cs
+@@ -261,25 +261,31 @@ public override object GetCreationWidget ()
+                 uint packed_size, unpacked_size;
+                 if (3 == subtype)
+                 {
+-                    var data = File.ReadAllBytes (entry.Name);
+-                    var body = LzssCompress (data);
+                     // zero tail sizes: the script is stored as a single block
+                     var header = new byte[12];
+                     Encrypt (header, 0, header.Length, key);
+                     writer.Write (header);
+-                    writer.Write (body);
+-                    packed_size = (uint)body.Length;
+-                    unpacked_size = (uint)data.Length;
++                    writer.Flush();
++                    long body_start = output.Position;
++                    using (var input = File.OpenRead (entry.Name))
++                    using (var lzss = new LzssWriter (output, true))
++                    {
++                        unpacked_size = checked ((uint)input.Length);
++                        input.CopyTo (lzss);
++                    }
++                    packed_size = checked ((uint)(output.Position - body_start));
+                 }
+                 else if (4 == subtype)
+                 {
+                     byte[] pixels;
+                     var header = EncodeImage (entry.Name, out pixels);
+-                    var body = LzssCompress (pixels);
+                     Encrypt (header, 0, header.Length, key);
+                     writer.Write (header);
+-                    writer.Write (body);
+-                    packed_size = (uint)body.Length;
++                    writer.Flush();
++                    long body_start = output.Position;
++                    using (var lzss = new LzssWriter (output, true))
++                        lzss.Write (pixels, 0, pixels.Length);
++                    packed_size = checked ((uint)(output.Position - body_start));
+                     unpacked_size = (uint)pixels.Length;
+                 }
+                 else
+@@ -394,80 +400,6 @@ static byte[] EncodeImage (string filename, out byte[] pixels)
+             }
+         }
+ 
+-        static byte[] LzssCompress (byte[] data)
+-        {
+-            const int MinMatch = 3, MaxMatch = 18, MaxChain = 4096;
+-            var head = new int[1 << 15];        // hash -> last position
+-            var prev = new int[FrameSize];      // ring buffer of previous positions with same hash
+-            for (int i = 0; i < head.Length; ++i)
+-                head[i] = -1;
+-
+-            var output = new MemoryStream();
+-            var group = new byte[17];
+-            int used = 1, bit = 0, pos = 0;
+-
+-            while (pos < data.Length)
+-            {
+-                int best = 0, from = 0;
+-                if (pos + MinMatch <= data.Length)
+-                {
+-                    int limit = Math.Min (MaxMatch, data.Length - pos);
+-                    int j = head[Hash (data, pos)];
+-                    for (int n = 0; j >= 0 && pos - j <= FrameSize - MaxMatch && n < MaxChain; ++n, j = prev[j & (FrameSize-1)])
+-                    {
+-                        int len = 0;
+-                        while (len < limit && data[j + len] == data[pos + len])
+-                            ++len;
+-                        if (len > best)
+-                        {
+-                            best = len;
+-                            from = j;
+-                            if (len == limit)
+-                                break;
+-                        }
+-                    }
+-                }
+-
+-                int step = 1;
+-                if (best >= MinMatch)
+-                {
+-                    int offset = (FrameInitPos + from) & (FrameSize - 1);
+-                    group[used++] = (byte)offset;
+-                    group[used++] = (byte)(((offset >> 4) & 0xF0) | (best - MinMatch));
+-                    step = best;
+-                }
+-                else
+-                {
+-                    group[0] |= (byte)(1 << bit);
+-                    group[used++] = data[pos];
+-                }
+-
+-                for (; step > 0; --step, ++pos)
+-                    if (pos + MinMatch <= data.Length)
+-                    {
+-                        int h = Hash (data, pos);
+-                        prev[pos & (FrameSize-1)] = head[h];
+-                        head[h] = pos;
+-                    }
+-
+-                if (8 == ++bit)
+-                {
+-                    output.Write (group, 0, used);
+-                    group[0] = 0;
+-                    used = 1;
+-                    bit = 0;
+-                }
+-            }
+-            if (bit > 0)
+-                output.Write (group, 0, used);
+-            return output.ToArray();
+-        }
+-
+-        static int Hash (byte[] data, int i)
+-        {
+-            return ((data[i] << 10) ^ (data[i+1] << 5) ^ data[i+2]) & 0x7FFF;
+-        }
+-
+         /// <summary>Inverse of <see cref="Decrypt"/>.</summary>
+         internal static void Encrypt (byte[] buffer, int offset, int length, byte[] routine)
+         {
