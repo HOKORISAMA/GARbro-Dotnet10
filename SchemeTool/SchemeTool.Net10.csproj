@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\build\Net10.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+    <AssemblyName>SchemeTool</AssemblyName>
+    <RootNamespace>SchemeTool</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <ProjectReference Include="..\GameRes\GameRes.Net10.csproj" />
+    <ProjectReference Include="..\ArcFormats\ArcFormats.Net10.csproj" />
+    <ProjectReference Include="..\Legacy\Legacy.Net10.csproj" />
+  </ItemGroup>
+</Project>

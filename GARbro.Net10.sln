@@ -18,6 +18,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Experimental.Net10", "Exper
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GARbro.GUI.Net10", "GUI\GARbro.GUI.Net10.csproj", "{93D77175-28BF-4720-85B6-4561FDBE4D94}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SchemeTool.Net10", "SchemeTool\SchemeTool.Net10.csproj", "{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -43,6 +45,12 @@ Global
 		{6A8557D9-504F-423D-AA61-EA972156D65D}.Release|x64.Build.0 = Release|x64
 		{6A8557D9-504F-423D-AA61-EA972156D65D}.Prerelease|x64.ActiveCfg = Prerelease|x64
 		{6A8557D9-504F-423D-AA61-EA972156D65D}.Prerelease|x64.Build.0 = Prerelease|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Debug|x64.ActiveCfg = Debug|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Debug|x64.Build.0 = Debug|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Release|x64.ActiveCfg = Release|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Release|x64.Build.0 = Release|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Prerelease|x64.ActiveCfg = Prerelease|x64
+		{B4C1E7A2-5D38-4F0B-9A61-2E7C8D4F1A93}.Prerelease|x64.Build.0 = Prerelease|x64
 		{6C85A899-0AC2-43B6-B5E0-9C260F8ACAC5}.Debug|x64.ActiveCfg = Debug|x64
 		{6C85A899-0AC2-43B6-B5E0-9C260F8ACAC5}.Debug|x64.Build.0 = Debug|x64
 		{6C85A899-0AC2-43B6-B5E0-9C260F8ACAC5}.Release|x64.ActiveCfg = Release|x64
