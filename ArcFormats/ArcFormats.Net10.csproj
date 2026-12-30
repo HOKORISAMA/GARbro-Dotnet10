@@ -978,6 +978,9 @@
     <Compile Include="NitroPlus\CreateNPAWidget.xaml.cs">
       <DependentUpon>CreateNPAWidget.xaml</DependentUpon>
     </Compile>
+    <Compile Include="EmonEngine\CreateEMEWidget.xaml.cs">
+      <DependentUpon>CreateEMEWidget.xaml</DependentUpon>
+    </Compile>
     <Compile Include="NScripter\CreateONSWidget.xaml.cs">
       <DependentUpon>CreateONSWidget.xaml</DependentUpon>
     </Compile>
@@ -1181,6 +1184,10 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="NonColor\WidgetNCARC.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="EmonEngine\CreateEMEWidget.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
