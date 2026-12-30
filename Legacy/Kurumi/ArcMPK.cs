@@ -29,11 +29,17 @@ using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Windows.Controls;
 using GameRes.Formats.Strings;
 using GameRes.Utility;
 
 namespace GameRes.Formats.Kurumi
 {
+    public class MpkOptions : ResourceOptions
+    {
+        public bool Compress { get; set; }
+    }
+
     [Export(typeof(ArchiveFormat))]
     public class MpkOpener : ArchiveFormat
     {
@@ -85,13 +91,32 @@ namespace GameRes.Formats.Kurumi
 
         const int NameSize = 0xF8;
 
+        public override ResourceOptions GetDefaultOptions ()
+        {
+            return new MpkOptions { Compress = true };
+        }
+
+        public override ResourceOptions GetOptions (object widget)
+        {
+            var checkbox = widget as CheckBox;
+            if (null == checkbox)
+                return GetDefaultOptions();
+            return new MpkOptions { Compress = true == checkbox.IsChecked };
+        }
+
+        public override object GetCreationWidget ()
+        {
+            return new CheckBox { Content = "Compress files", IsChecked = true };
+        }
+
         /// <summary>
-        /// Create version 1 archive. Entries are stored under their file names, blocks
-        /// that do not shrink are stored uncompressed.
+        /// Create version 1 archive. Entries are stored under their file names. Blocks are
+        /// stored as is when compression is off or does not shrink them.
         /// </summary>
         public override void Create (Stream output, IEnumerable<Entry> list, ResourceOptions options,
                                      EntryCallback callback)
         {
+            bool compress = GetOptions<MpkOptions> (options).Compress;
             var entries = list.ToList();
             if (!IsSaneCount (entries.Count))
                 throw new InvalidFormatException();
@@ -124,7 +149,7 @@ namespace GameRes.Formats.Kurumi
                         callback (i, entries[i], arcStrings.MsgAddingFile);
                     var content = File.ReadAllBytes (entries[i].Name);
                     uint offset = checked ((uint)data.Position);
-                    WriteBlock (data, content);
+                    WriteBlock (data, content, compress);
 
                     writer.Write (names[i]);
                     writer.Write (new byte[NameSize - names[i].Length]);
@@ -138,7 +163,7 @@ namespace GameRes.Formats.Kurumi
 
                 using (var index_block = new MemoryStream())
                 {
-                    WriteBlock (index_block, index.ToArray());
+                    WriteBlock (index_block, index.ToArray(), compress);
                     using (var header = new BinaryWriter (output, Encoding.ASCII, true))
                     {
                         header.Write ((byte)'M');
@@ -158,10 +183,10 @@ namespace GameRes.Formats.Kurumi
         /// <summary>
         /// Block header: unpacked size, stored size (both big-endian), compression flag.
         /// </summary>
-        static void WriteBlock (Stream output, byte[] data)
+        static void WriteBlock (Stream output, byte[] data, bool compress)
         {
-            var packed = MpkCompressor.Compress (data);
-            bool is_packed = packed.Length < data.Length;
+            var packed = compress ? MpkCompressor.Compress (data) : null;
+            bool is_packed = null != packed && packed.Length < data.Length;
             using (var writer = new BinaryWriter (output, Encoding.ASCII, true))
             {
                 writer.Write (Binary.BigEndian (data.Length));
