@@ -32,6 +32,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using GameRes.Formats.Strings;
 using GameRes.Utility;
 
@@ -60,6 +61,25 @@ namespace GameRes.Formats.Valkyria
         public bool IsEncrypted;
     }
 
+    public enum OdnVersion
+    {
+        /// <summary>Plain index with relative offsets, "END_" terminator, scripts encrypted.</summary>
+        V1,
+        /// <summary>Plain index with relative offsets, "ffff" terminator, scripts not encrypted.</summary>
+        V1PlainScripts,
+        /// <summary>Plain index with absolute offsets, 0x10-byte records.</summary>
+        V2,
+        /// <summary>Plain index with absolute offsets, 0x18-byte records.</summary>
+        V2Wide,
+        /// <summary>Obfuscated index with relative offsets.</summary>
+        V3,
+    }
+
+    public class OdnOptions : ResourceOptions
+    {
+        public OdnVersion Version { get; set; }
+    }
+
     [Export(typeof(ArchiveFormat))]
     sealed public class OdnOpener : ArchiveFormat
     {
@@ -67,7 +87,7 @@ namespace GameRes.Formats.Valkyria
         public override string Description { get { return "Valkyria resource archive"; } }
         public override uint     Signature { get { return 0; } }
         public override bool  IsHierarchic { get { return false; } }
-        public override bool      CanWrite { get { return false; } }
+        public override bool      CanWrite { get { return true; } }
 
         public OdnOpener ()
         {
@@ -171,6 +191,271 @@ namespace GameRes.Formats.Valkyria
                 }
             }
         }
+
+        #region Archive creation
+
+        public override ResourceOptions GetDefaultOptions ()
+        {
+            return new OdnOptions { Version = OdnVersion.V3 };
+        }
+
+        public override ResourceOptions GetOptions (object widget)
+        {
+            var w = widget as GUI.CreateODNWidget;
+            if (null == w)
+                return GetDefaultOptions();
+            return new OdnOptions { Version = w.Version };
+        }
+
+        public override object GetCreationWidget ()
+        {
+            return new GUI.CreateODNWidget();
+        }
+
+        /// <summary>
+        /// Entry data is stored the way the reader expects it: scripts are encrypted (except in
+        /// V1PlainScripts), images are RLE-packed bottom-up, "hime" audio is headerless PCM, Ogg
+        /// streams are XORed with 0x0D. Anything else is stored as is.
+        /// </summary>
+        public override void Create (Stream output, IEnumerable<Entry> list, ResourceOptions options,
+                                     EntryCallback callback)
+        {
+            var version = GetOptions<OdnOptions> (options).Version;
+            bool encrypt_scripts = version != OdnVersion.V1PlainScripts;
+            var entries = list.ToList();
+            var names = new List<string> (entries.Count);
+            var used_names = new HashSet<string>();
+            bool is_v2 = OdnVersion.V2 == version || OdnVersion.V2Wide == version;
+            foreach (var entry in entries)
+            {
+                string name = Path.GetFileNameWithoutExtension (entry.Name);
+                if (0 == name.Length || name.Length > 8 || !name.All (c => c > 0x20 && c < 0x7F))
+                    throw new InvalidFileName (entry.Name, "Entry name must be 1-8 printable ASCII characters.");
+                if (is_v2 && name.Length != 8)
+                    throw new InvalidFileName (entry.Name, "V2 index requires 8-character entry names.");
+                if (!used_names.Add (name))
+                    throw new InvalidFileName (entry.Name, "Duplicate entry name.");
+                names.Add (name);
+            }
+            if (0 == entries.Count)
+                throw new InvalidFormatException ("Archive must contain at least one entry.");
+            if (is_v2 && names.Count > 1 && names[0].Substring (0, 4) != names[1].Substring (0, 4))
+                throw new InvalidFileName (entries[1].Name,
+                    "V2 index is detected by the first two entries sharing the same 4-character prefix.");
+
+            long start = output.Position;
+            int index_size = IndexSize (version, entries.Count);
+            output.Write (new byte[index_size], 0, index_size);
+            var offsets = new uint[entries.Count];
+            for (int i = 0; i < entries.Count; ++i)
+            {
+                if (null != callback)
+                    callback (i, entries[i], arcStrings.MsgAddingFile);
+                long offset = output.Position - start;
+                if (offset > uint.MaxValue)
+                    throw new FileSizeException();
+                offsets[i] = (uint)(offset - index_size);
+                WriteEntry (output, entries[i].Name, names[i], (byte)~offset, encrypt_scripts);
+            }
+            long end = output.Position;
+            if (end - start > uint.MaxValue)
+                throw new FileSizeException();
+
+            if (null != callback)
+                callback (entries.Count, null, arcStrings.MsgWritingIndex);
+            var index = BuildIndex (version, names, offsets, (uint)(end - start));
+            output.Position = start;
+            output.Write (index, 0, index.Length);
+            output.Position = end;
+        }
+
+        internal static int IndexSize (OdnVersion version, int count)
+        {
+            return (count + 1) * (OdnVersion.V2Wide == version ? 0x18 : 0x10);
+        }
+
+        /// <param name="offsets">entry offsets relative to the end of the index</param>
+        /// <param name="total_size">archive size, used as the end marker of V2 index</param>
+        internal static byte[] BuildIndex (OdnVersion version, IList<string> names, IList<uint> offsets,
+                                           uint total_size)
+        {
+            int count = names.Count;
+            int record_size = OdnVersion.V2Wide == version ? 0x18 : 0x10;
+            int index_size = (count + 1) * record_size;
+            var index = new byte[index_size];
+            byte key = 0xFF;
+            var record = new byte[record_size];
+            for (int i = 0; i <= count; ++i)
+            {
+                Array.Clear (record, 0, record.Length);
+                string name;
+                uint offset;
+                if (i < count)
+                {
+                    name = names[i];
+                    offset = offsets[i];
+                    if (OdnVersion.V2 == version || OdnVersion.V2Wide == version)
+                        offset += (uint)index_size;
+                }
+                else switch (version)
+                {
+                case OdnVersion.V2:
+                case OdnVersion.V2Wide:
+                    name = names[0].Substring (0, 4) + "ffff";
+                    offset = total_size;
+                    break;
+                case OdnVersion.V1:
+                    name = "END_ffff";
+                    offset = 0xFFFFFFFFu;
+                    break;
+                default:
+                    name = "ffffffff";
+                    offset = 0xFFFFFFFFu;
+                    break;
+                }
+                Encoding.ASCII.GetBytes (name, 0, name.Length, record, 0);
+                Encoding.ASCII.GetBytes (offset.ToString ("x8"), 0, 8, record, 8);
+                if (OdnVersion.V3 == version)
+                    key = Decrypt (record, record.Length, key);
+                Buffer.BlockCopy (record, 0, index, i * record_size, record_size);
+            }
+            return index;
+        }
+
+        void WriteEntry (Stream output, string path, string name, byte key, bool encrypt_scripts)
+        {
+            byte[] data = null;
+            if (ScriptNameRe.IsMatch (name))
+            {
+                data = File.ReadAllBytes (path);
+                if (encrypt_scripts)
+                    Decrypt (data, data.Length, key);
+            }
+            else if (AudioNameRe.IsMatch (name))
+            {
+                data = StripWavHeader (File.ReadAllBytes (path));
+            }
+            else if (Image24NameRe.IsMatch (name))
+            {
+                data = PackImageFile (path, name, 3);
+            }
+            else if (Image32NameRe.IsMatch (name))
+            {
+                data = PackImageFile (path, name, 4);
+            }
+            if (data != null)
+                output.Write (data, 0, data.Length);
+            else
+                CopyRaw (output, path);
+        }
+
+        static void CopyRaw (Stream output, string path)
+        {
+            using (var input = File.OpenRead (path))
+            {
+                var buffer = new byte[0x10000];
+                int n = input.Read (buffer, 0, buffer.Length);
+                bool ogg = n >= 4 && 'O' == buffer[0] && 'g' == buffer[1] && 'g' == buffer[2] && 'S' == buffer[3];
+                while (n > 0)
+                {
+                    if (ogg)
+                        for (int i = 0; i < n; ++i)
+                            buffer[i] ^= 0xD;
+                    output.Write (buffer, 0, n);
+                    n = input.Read (buffer, 0, buffer.Length);
+                }
+            }
+        }
+
+        static byte[] StripWavHeader (byte[] file)
+        {
+            if (file.Length < 12 || !file.AsciiEqual (0, "RIFF") || !file.AsciiEqual (8, "WAVE"))
+                return file;
+            int pos = 12;
+            while (pos + 8 <= file.Length)
+            {
+                uint size = file.ToUInt32 (pos+4);
+                if (file.AsciiEqual (pos, "data"))
+                {
+                    int length = (int)Math.Min (size, (uint)(file.Length - pos - 8));
+                    var pcm = new byte[length];
+                    Buffer.BlockCopy (file, pos+8, pcm, 0, length);
+                    return pcm;
+                }
+                pos += 8 + (int)((size + 1) & ~1u);
+            }
+            return file;
+        }
+
+        /// <summary>Returns null if file is not a recognized image, so that it is stored as is.</summary>
+        byte[] PackImageFile (string path, string name, int pixel_size)
+        {
+            ImageData image;
+            using (var input = BinaryStream.FromFile (path))
+                image = ImageFormat.Read (input);
+            if (null == image)
+                return null;
+            BitmapSource bitmap = image.Bitmap;
+            int width = bitmap.PixelWidth;
+            int height = bitmap.PixelHeight;
+            bool wind = name.StartsWith ("wind") && 4 == pixel_size && 1024 == width && 256 == height;
+            if (!wind && !ImageDimensions.Any (s => s.Width == width && s.Height == height))
+                throw new InvalidFormatException (string.Format ("{0}: unsupported image size {1}x{2}", path, width, height));
+            var format = 3 == pixel_size ? PixelFormats.Bgr24 : PixelFormats.Bgra32;
+            if (bitmap.Format != format)
+                bitmap = new FormatConvertedBitmap (bitmap, format, null, 0);
+            int stride = width * pixel_size;
+            var rows = new byte[stride * height];
+            bitmap.CopyPixels (rows, stride, 0);
+            var pixels = new byte[rows.Length]; // stored bottom-up
+            for (int y = 0; y < height; ++y)
+                Buffer.BlockCopy (rows, y * stride, pixels, (height-1-y) * stride, stride);
+            return PackImage (pixels, pixel_size);
+        }
+
+        /// <summary>Inverse of UnpackImage: control bit set means a big-endian repeat count follows the pixel.</summary>
+        internal static byte[] PackImage (byte[] pixels, int pixel_size)
+        {
+            var output = new MemoryStream();
+            var group = new byte[1 + 8 * (pixel_size + 2)];
+            int used = 1, bit = 0, pos = 0;
+            while (pos < pixels.Length)
+            {
+                int run = 1;
+                while (run < 0x10000 && pos + (run+1) * pixel_size <= pixels.Length
+                       && SamePixel (pixels, pos, pos + run * pixel_size, pixel_size))
+                    ++run;
+                Buffer.BlockCopy (pixels, pos, group, used, pixel_size);
+                used += pixel_size;
+                if (run > 1)
+                {
+                    group[0] |= (byte)(1 << bit);
+                    group[used++] = (byte)((run-1) >> 8);
+                    group[used++] = (byte)(run-1);
+                }
+                pos += run * pixel_size;
+                if (8 == ++bit)
+                {
+                    output.Write (group, 0, used);
+                    group[0] = 0;
+                    used = 1;
+                    bit = 0;
+                }
+            }
+            if (bit > 0)
+                output.Write (group, 0, used);
+            return output.ToArray();
+        }
+
+        static bool SamePixel (byte[] data, int a, int b, int size)
+        {
+            for (int i = 0; i < size; ++i)
+                if (data[a+i] != data[b+i])
+                    return false;
+            return true;
+        }
+
+        #endregion
 
         internal static byte Decrypt (byte[] data, int size, byte key)
         {
