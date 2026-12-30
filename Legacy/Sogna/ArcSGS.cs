@@ -53,7 +53,7 @@ namespace GameRes.Formats.Sogna
             var dir = new List<Entry> (count);
             for (int i = 0; i < count; ++i)
             {
-                var name = file.View.ReadString (index_offset, 0x10);
+                var name = file.View.ReadString (index_offset, 0x13);
                 var entry = FormatCatalog.Instance.Create<PackedEntry> (name);
                 entry.IsPacked      = file.View.ReadByte (index_offset+0x13) != 0;
                 entry.Size          = file.View.ReadUInt32 (index_offset+0x14);
