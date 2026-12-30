@@ -15,6 +15,7 @@
                       ItemsSource="{Binding}" SelectedValuePath="Tag"
                       SelectedValue="{Binding Source={x:Static p:Settings.Default}, Path=appLastImageFormat, Mode=TwoWay}"/>
         </StackPanel>
+        <ContentControl x:Name="FormatWidget" Margin="20,10,20,0" Focusable="False"/>
         <TextBlock Text="{x:Static s:guiStrings.TextAudioConversion}" Margin="20,10,20,0"/>
         <TextBlock x:Name="DestinationLabel" Text="{x:Static s:guiStrings.LabelDestinationDir}" Margin="20,10,20,10" VerticalAlignment="Top"/>
         <Grid>

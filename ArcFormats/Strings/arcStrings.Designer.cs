@@ -800,6 +800,24 @@ namespace GameRes.Formats.Strings {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to TLG version.
+        /// </summary>
+        public static string TLGLabelVersion {
+            get {
+                return ResourceManager.GetString("TLGLabelVersion", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Wrap in TLG0.0 sds container.
+        /// </summary>
+        public static string TLGWrapSds {
+            get {
+                return ResourceManager.GetString("TLGWrapSds", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Compress directory.
         /// </summary>
         public static string XP3CompressHeader {

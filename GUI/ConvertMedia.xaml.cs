@@ -1,5 +1,6 @@
 ﻿using System.Linq;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using GameRes;
 using GARbro.GUI.Strings;
@@ -15,7 +16,14 @@ namespace GARbro.GUI
         public ConvertMedia ()
         {
             InitializeComponent ();
+            ImageConversionFormat.SelectionChanged += OnFormatChanged;
             ImageConversionFormat.ItemsSource = FormatCatalog.Instance.ImageFormats.Where (f => f.CanWrite);
+        }
+
+        private void OnFormatChanged (object sender, SelectionChangedEventArgs e)
+        {
+            var format = ImageConversionFormat.SelectedItem as ImageFormat;
+            FormatWidget.Content = null != format ? format.GetCreationWidget() : null;
         }
 
         private void BrowseExec (object sender, ExecutedRoutedEventArgs e)

@@ -270,6 +270,12 @@ Choose appropriate encryption scheme.</value>
   <data name="XFLDescription" xml:space="preserve">
     <value>Liar-soft game resource archive</value>
   </data>
+  <data name="TLGLabelVersion" xml:space="preserve">
+    <value>TLG version</value>
+  </data>
+  <data name="TLGWrapSds" xml:space="preserve">
+    <value>Wrap in TLG0.0 sds container</value>
+  </data>
   <data name="XP3CompressContents" xml:space="preserve">
     <value>Compress contents</value>
   </data>

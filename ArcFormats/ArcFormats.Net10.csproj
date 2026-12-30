@@ -1055,6 +1055,11 @@
     <Compile Include="Seraphim\ImageSeraph.cs" />
     <Compile Include="Tactics\ImageTGF.cs" />
     <Compile Include="KiriKiri\ImageTLG.cs" />
+    <Compile Include="KiriKiri\TlgEncoder.cs" />
+    <Compile Include="KiriKiri\TlgLzss.cs" />
+    <Compile Include="KiriKiri\WidgetTLG.xaml.cs">
+      <DependentUpon>WidgetTLG.xaml</DependentUpon>
+    </Compile>
     <Compile Include="WildBug\ImageWBM.cs" />
     <Compile Include="Liar\ImageWCG.cs" />
     <Compile Include="Will\ImageWIP.cs" />
@@ -1247,6 +1252,10 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="Will\CreateARCWidget.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="KiriKiri\WidgetTLG.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>

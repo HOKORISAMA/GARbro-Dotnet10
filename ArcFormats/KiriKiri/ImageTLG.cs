@@ -20,6 +20,8 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using GameRes.Formats.Strings;
 
 namespace GameRes.Formats.KiriKiri
 {
@@ -36,11 +38,24 @@ namespace GameRes.Formats.KiriKiri
         public override string Tag { get { return "TLG"; } }
         public override string Description { get { return "KiriKiri game engine image format"; } }
         public override uint Signature { get { return 0x30474c54; } } // "TLG0"
+        public override bool      CanWrite { get { return true; } }
+
+        readonly FixedSetSetting TlgVersion = new FixedSetSetting (Properties.Settings.Default) {
+            Name = "TLGVersion",
+            Text = arcStrings.TLGLabelVersion,
+            ValuesSet = new[] { 5, 6 },
+        };
+
+        readonly ApplicationSetting TlgWrapSds = new ApplicationSetting (Properties.Settings.Default) {
+            Name = "TLGWrapSds",
+            Text = arcStrings.TLGWrapSds,
+        };
 
         public TlgFormat ()
         {
             Extensions = new string[] { "tlg", "tlg5", "tlg6" };
             Signatures = new uint[] { 0x30474C54, 0x35474C54, 0x36474C54, 0x35474CAB, 0x584D4B4A, 0x6D474C54, 0x71474C54, 0x72474C54 };
+            Settings = new IResourceSetting[] { TlgVersion, TlgWrapSds };
         }
 
         public override ImageMetaData ReadMetaData (IBinaryStream stream)
@@ -137,13 +152,48 @@ namespace GameRes.Formats.KiriKiri
                     Trace.WriteLine (X.Message, "[TlgFormat.Read]");
                 }
             }
+            if (8 == meta.BPP)
+            {
+                var gray = new byte[meta.Width * meta.Height];
+                for (int i = 0; i < gray.Length; ++i)
+                    gray[i] = image[i*4];
+                return ImageData.Create (meta, PixelFormats.Gray8, null, gray, (int)meta.Width);
+            }
             PixelFormat format = 32 == meta.BPP ? PixelFormats.Bgra32 : PixelFormats.Bgr32;
             return ImageData.Create (meta, format, null, image, (int)meta.Width * 4);
         }
 
         public override void Write (Stream file, ImageData image)
         {
-            throw new NotImplementedException ("TlgFormat.Write not implemented");
+            int version = TlgVersion.Get<int>();
+            BitmapSource bitmap = image.Bitmap;
+            bool gray = PixelFormats.Gray8 == bitmap.Format;
+            if (bitmap.Format != PixelFormats.Bgra32)
+                bitmap = new FormatConvertedBitmap (bitmap, PixelFormats.Bgra32, null, 0);
+            int width = bitmap.PixelWidth;
+            int height = bitmap.PixelHeight;
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels (pixels, width * 4, 0);
+
+            // TLG5 has no grayscale mode
+            int colors = gray && 6 == version ? 1 : HasAlpha (pixels) ? 4 : 3;
+            var encoder = new TlgEncoder (pixels, width, height, colors);
+            encoder.Write (file, version, TlgWrapSds.Get<bool>());
+        }
+
+        public override object GetCreationWidget ()
+        {
+            return new GUI.WidgetTLG();
+        }
+
+        static bool HasAlpha (byte[] pixels)
+        {
+            for (int i = 3; i < pixels.Length; i += 4)
+            {
+                if (pixels[i] != 0xFF)
+                    return true;
+            }
+            return false;
         }
 
         byte[] ReadTlg (IBinaryStream src, TlgMetaData info)
