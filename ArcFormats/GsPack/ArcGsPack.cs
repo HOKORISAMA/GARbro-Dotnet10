@@ -201,8 +201,6 @@ namespace GameRes.Formats.Gs
             foreach (var entry in list)
             {
                 var name = Path.GetFileName (entry.Name);
-                if (name.Equals ("_gspack.json", StringComparison.OrdinalIgnoreCase))
-                    continue;
                 var ext = Path.GetExtension (name);
                 if (AddedExtensions.Contains (ext, StringComparer.OrdinalIgnoreCase))
                     name = name.Substring (0, name.Length - ext.Length);
