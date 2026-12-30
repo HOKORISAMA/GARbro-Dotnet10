@@ -901,6 +901,9 @@
     <Compile Include="Valkyria\ArcAM2.cs" />
     <Compile Include="Valkyria\ArcDAT.cs" />
     <Compile Include="Valkyria\ArcODN.cs" />
+    <Compile Include="Valkyria\CreateODNWidget.xaml.cs">
+      <DependentUpon>CreateODNWidget.xaml</DependentUpon>
+    </Compile>
     <Compile Include="Valkyria\ImageMAL.cs" />
     <Compile Include="Valkyria\ImageMG2.cs" />
     <Compile Include="Vitamin\ImageMFC.cs" />
@@ -1196,6 +1199,10 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
     <Page Include="EmonEngine\CreateEMEWidget.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+    <Page Include="Valkyria\CreateODNWidget.xaml">
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
