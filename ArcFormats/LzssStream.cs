@@ -122,25 +122,27 @@ namespace GameRes.Compression
     }
 
     /// <summary>
-    /// Streaming LZSS compressor, counterpart of LzssReader with its default settings
-    /// (4096-byte zero-filled frame, initial position 0xFEE). Memory use does not depend
-    /// on input size. The stream is complete only after Dispose.
+    /// Streaming LZSS compressor, counterpart of LzssReader. Without settings it uses the
+    /// reader's defaults (4096-byte zero-filled frame, initial position 0xFEE). Frame size
+    /// must be a power of two up to 4096, as match offsets are 12 bits wide. Memory use
+    /// does not depend on input size. The stream is complete only after Dispose.
     /// </summary>
     public sealed unsafe class LzssWriter : Stream
     {
-        const int N = 0x1000, F = 18, Threshold = 2, Nil = N;
+        const int F = 18, Threshold = 2;
 
+        readonly int    N, Nil;
         readonly Stream m_output;
         readonly bool   m_leave_open;
-        readonly int[]  m_tree = new int[(N + 1) + (N + 257) + (N + 1)];
-        readonly byte[] m_text = new byte[N + F - 1];
+        readonly int[]  m_tree;
+        readonly byte[] m_text;
         readonly byte[] m_code = new byte[17];
 
         // valid only while the arrays are pinned
         int* lson, rson, dad;
         byte* text;
 
-        int  m_s = 0, m_r = N - F;
+        int  m_s, m_r;
         int  m_len;        // bytes in the lookahead
         int  m_advance;    // bytes to shift in before the next token, 0 while priming
         int  m_match_pos, m_match_len;
@@ -149,9 +151,25 @@ namespace GameRes.Compression
         bool m_disposed;
 
         public LzssWriter (Stream output, bool leave_open = false)
+            : this (output, new LzssSettings { FrameSize = 0x1000, FrameFill = 0, FrameInitPos = 0xFEE }, leave_open)
         {
+        }
+
+        public LzssWriter (Stream output, LzssSettings settings, bool leave_open = false)
+        {
+            int size = settings.FrameSize;
+            if (size < 2 * F || size > 0x1000 || (size & (size - 1)) != 0)
+                throw new ArgumentException ("LZSS frame size must be a power of two between 64 and 4096.", "settings");
+            N = Nil = size;
             m_output = output;
             m_leave_open = leave_open;
+            m_tree = new int[(N + 1) + (N + 257) + (N + 1)];
+            m_text = new byte[N + F - 1];
+            if (settings.FrameFill != 0)
+                for (int i = 0; i < m_text.Length; ++i)
+                    m_text[i] = settings.FrameFill;
+            m_r = settings.FrameInitPos & (N - 1);
+            m_s = (m_r + F) & (N - 1);
             for (int i = N + 1; i <= N + 256; ++i)
                 m_tree[(N + 1) + i] = Nil;
             for (int i = 0; i < N; ++i)
@@ -187,7 +205,10 @@ namespace GameRes.Compression
                     byte c = buffer[offset];
                     if (0 == m_advance)
                     {
-                        text[m_r + m_len] = c;
+                        int tail = (m_r + m_len) & (N - 1);
+                        text[tail] = c;
+                        if (tail < F - 1)
+                            text[tail + N] = c;
                         if (++m_len == F)
                             Prime();
                         continue;
@@ -251,7 +272,7 @@ namespace GameRes.Compression
         void Prime ()
         {
             for (int i = 1; i <= F; ++i)
-                Insert (m_r - i);
+                Insert ((m_r - i) & (N - 1));
             Insert (m_r);
             Encode();
         }
