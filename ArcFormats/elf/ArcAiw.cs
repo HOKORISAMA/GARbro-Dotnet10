@@ -129,6 +129,16 @@ namespace GameRes.Formats.Elf
         const int NameLength = 0x12;
         const int RecordSize = 0x26;
 
+        // bgm/se/sysse entries are headerless PCM
+        static readonly WaveFormat PcmFormat = new WaveFormat {
+            FormatTag = 1,
+            Channels = 2,
+            SamplesPerSecond = 22050,
+            AverageBytesPerSecond = 22050 * 4,
+            BlockAlign = 4,
+            BitsPerSample = 16,
+        };
+
         public AiwAwdOpener ()
         {
             Extensions = new string[] { "awd" };
@@ -175,30 +185,10 @@ namespace GameRes.Formats.Elf
             var input = base.OpenEntry (arc, entry);
             if (!entry.Name.HasExtension (".wav"))
                 return input;
-            return new PrefixStream (WaveHeader (entry.Size), input);
-        }
-
-        // bgm/se/sysse entries are headerless PCM, 22050Hz 16-bit stereo
-        static byte[] WaveHeader (uint pcm_size)
-        {
-            using (var mem = new MemoryStream (44))
-            using (var header = new BinaryWriter (mem))
+            using (var header = new MemoryStream (44))
             {
-                header.Write (0x46464952u);     // 'RIFF'
-                header.Write (36 + pcm_size);
-                header.Write (0x45564157u);     // 'WAVE'
-                header.Write (0x20746D66u);     // 'fmt '
-                header.Write (16);
-                header.Write ((ushort)1);       // PCM
-                header.Write ((ushort)2);       // channels
-                header.Write (22050);
-                header.Write (22050 * 4);
-                header.Write ((ushort)4);       // block align
-                header.Write ((ushort)16);      // bits per sample
-                header.Write (0x61746164u);     // 'data'
-                header.Write (pcm_size);
-                header.Flush();
-                return mem.ToArray();
+                WaveAudio.WriteRiffHeader (header, PcmFormat, entry.Size);
+                return new PrefixStream (header.ToArray(), input);
             }
         }
     }
