@@ -21,6 +21,7 @@
 // IN THE SOFTWARE.
 //
 
+using GameRes.Compression;
 using GameRes.Utility;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
@@ -66,7 +67,7 @@ namespace GameRes.Formats.Elf
                 var name = Binary.GetCString (record, 0, NameSize);
                 if (!IsValidName (name))
                     return null;
-                var entry = Create<Entry> (name);
+                var entry = Create<PackedEntry> (name);
                 entry.Offset = data_offset + record.ToUInt32 (0xE);
                 entry.Size   = record.ToUInt16 (0x12);
                 if (!entry.CheckPlacement (file.MaxOffset))
@@ -89,14 +90,13 @@ namespace GameRes.Formats.Elf
         public override Stream OpenEntry (ArcFile arc, Entry entry)
         {
             var input = arc.File.CreateStream (entry.Offset, entry.Size, entry.Name);
-            if (entry.Size < 2 || input.PeekByte() != 'P')
+            var packed = entry as PackedEntry;
+            if (null == packed || entry.Size < 2 || input.PeekByte() != 'P')
                 return input;
-            using (input)
-            {
-                input.Position = 1; // skip the marker
-                var data = LzssUnpack (input, (int)entry.Size-1);
-                return new BinMemoryStream (data.GetBuffer(), 0, (int)data.Length, entry.Name);
-            }
+            // unpacked size isn't stored anywhere, consumers read the stream up to its end
+            packed.IsPacked = true;
+            input.Position = 1; // skip the marker
+            return new PackedStream<Ai5Pc98Decompressor> (input);
         }
 
         static bool IsValidName (string name)
@@ -110,46 +110,70 @@ namespace GameRes.Formats.Elf
             }
             return true;
         }
+    }
 
-        static MemoryStream LzssUnpack (Stream input, int packed_size)
+    /// <summary>
+    /// MSB-first LZSS with a 2K frame: a set bit precedes a literal byte, a clear bit
+    /// precedes an 11-bit frame offset and a 4-bit length (2 to 17 bytes).
+    /// </summary>
+    internal sealed class Ai5Pc98Decompressor : Decompressor
+    {
+        const int FrameSize = 0x800;
+        const int FrameMask = FrameSize - 1;
+
+        MsbBitStream    m_input;
+
+        public override void Initialize (Stream input)
         {
-            var frame = new byte[0x800];
-            for (int i = 0; i < frame.Length; ++i)
+            m_input = new MsbBitStream (input, true);
+        }
+
+        protected override IEnumerator<int> Unpack ()
+        {
+            var frame = new byte[FrameSize];
+            for (int i = 0; i < FrameSize; ++i)
                 frame[i] = 0x20;
             int frame_pos = 0x7EF;
-            using (var bits = new MsbBitStream (input, true))
+            for (;;)
             {
-                // typical data expands less than 4 times
-                var output = new MemoryStream (packed_size * 4);
-                for (;;)
+                int ctl = m_input.GetNextBit();
+                if (-1 == ctl)
+                    yield break;
+                if (ctl != 0)
                 {
-                    int ctl = bits.GetNextBit();
-                    if (-1 == ctl)
-                        break;
-                    if (ctl != 0)
+                    int b = m_input.GetBits (8);
+                    if (-1 == b)
+                        yield break;
+                    m_buffer[m_pos++] = frame[frame_pos++ & FrameMask] = (byte)b;
+                    if (0 == --m_length)
+                        yield return m_pos;
+                }
+                else
+                {
+                    int offset = m_input.GetBits (11);
+                    int count  = m_input.GetBits (4);
+                    if (-1 == offset || -1 == count)
+                        yield break;
+                    for (count += 2; count > 0; --count)
                     {
-                        int b = bits.GetBits (8);
-                        if (-1 == b)
-                            break;
-                        output.WriteByte ((byte)b);
-                        frame[frame_pos++ & 0x7FF] = (byte)b;
-                    }
-                    else
-                    {
-                        int offset = bits.GetBits (11);
-                        int count  = bits.GetBits (4);
-                        if (-1 == offset || -1 == count)
-                            break;
-                        for (count += 2; count > 0; --count)
-                        {
-                            byte b = frame[offset++ & 0x7FF];
-                            output.WriteByte (b);
-                            frame[frame_pos++ & 0x7FF] = b;
-                        }
+                        byte v = frame[offset++ & FrameMask];
+                        m_buffer[m_pos++] = frame[frame_pos++ & FrameMask] = v;
+                        if (0 == --m_length)
+                            yield return m_pos;
                     }
                 }
-                output.Position = 0;
-                return output;
+            }
+        }
+
+        bool m_disposed = false;
+        protected override void Dispose (bool disposing)
+        {
+            if (!m_disposed)
+            {
+                if (disposing)
+                    m_input.Dispose();
+                m_disposed = true;
+                base.Dispose (disposing);
             }
         }
     }

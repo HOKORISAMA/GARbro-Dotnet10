@@ -228,7 +228,9 @@
     <Compile Include="RedZone\ArcPAK.cs" />
     <Compile Include="Adv98\ImageGPC.cs" />
     <Compile Include="Elf\ArcAI5.cs" />
+    <Compile Include="Elf\ArcANI.cs" />
     <Compile Include="Elf\ImageGP4.cs" />
+    <Compile Include="Elf\ImagePIC.cs" />
     <Compile Include="RedZone\ScriptQDO.cs" />
     <Compile Include="Regrips\AudioWRG.cs" />
     <Compile Include="Regrips\ImagePRG.cs" />
