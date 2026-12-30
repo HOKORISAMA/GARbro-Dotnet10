@@ -147,15 +147,16 @@ namespace GameRes.Formats.Kurumi
                 {
                     if (null != callback)
                         callback (i, entries[i], arcStrings.MsgAddingFile);
-                    var content = File.ReadAllBytes (entries[i].Name);
                     uint offset = checked ((uint)data.Position);
-                    WriteBlock (data, content, compress);
+                    int size;
+                    using (var input = File.OpenRead (entries[i].Name))
+                        size = WriteBlock (data, input, compress);
 
                     writer.Write (names[i]);
                     writer.Write (new byte[NameSize - names[i].Length]);
                     writer.Write (offset);
                     writer.Write (checked ((uint)(data.Position - offset)));
-                    writer.Write (content.Length);
+                    writer.Write (size);
                 }
                 writer.Flush();
                 if (null != callback)
@@ -163,7 +164,8 @@ namespace GameRes.Formats.Kurumi
 
                 using (var index_block = new MemoryStream())
                 {
-                    WriteBlock (index_block, index.ToArray(), compress);
+                    index.Position = 0;
+                    WriteBlock (index_block, index, compress);
                     using (var header = new BinaryWriter (output, Encoding.ASCII, true))
                     {
                         header.Write ((byte)'M');
@@ -181,23 +183,40 @@ namespace GameRes.Formats.Kurumi
         }
 
         /// <summary>
-        /// Block header: unpacked size, stored size (both big-endian), compression flag.
+        /// Write block header (unpacked size, stored size, both big-endian, compression flag)
+        /// followed by the data. Output must be seekable.
         /// </summary>
-        static void WriteBlock (Stream output, byte[] data, bool compress)
+        /// <returns>Unpacked size.</returns>
+        static int WriteBlock (Stream output, Stream input, bool compress)
         {
-            var packed = compress ? MpkCompressor.Compress (data) : null;
-            bool is_packed = null != packed && packed.Length < data.Length;
+            const int HeaderSize = 9;
+            int unpacked_size = checked ((int)input.Length);
+            long start = output.Position;
+            bool is_packed = false;
+            if (compress)
+            {
+                output.Position = start + HeaderSize;
+                using (var packer = new MpkCompressor (output, true))
+                    input.CopyTo (packer);
+                is_packed = output.Position - start - HeaderSize < unpacked_size;
+            }
+            if (!is_packed)
+            {
+                output.SetLength (start + HeaderSize); // discard data that did not shrink
+                output.Position = start + HeaderSize;
+                input.Position = 0;
+                input.CopyTo (output);
+            }
+            long end = output.Position;
+            output.Position = start;
             using (var writer = new BinaryWriter (output, Encoding.ASCII, true))
             {
-                writer.Write (Binary.BigEndian (data.Length));
-                writer.Write (Binary.BigEndian (is_packed ? (int)packed.Length : data.Length));
+                writer.Write (Binary.BigEndian (unpacked_size));
+                writer.Write (Binary.BigEndian (checked ((int)(end - start - HeaderSize))));
                 writer.Write ((byte)(is_packed ? 1 : 0));
-                writer.Flush();
-                if (is_packed)
-                    packed.WriteTo (output);
-                else
-                    output.Write (data, 0, data.Length);
             }
+            output.Position = end;
+            return unpacked_size;
         }
 
         IBinaryStream Decompress (ArcView file, long offset, uint packed_size)

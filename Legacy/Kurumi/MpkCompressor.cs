@@ -9,7 +9,7 @@ using System.IO;
 
 namespace GameRes.Formats.Kurumi
 {
-    internal class MpkCompressor
+    internal sealed class MpkCompressor : Stream
     {
         const int TreeSize     = 0x1FE;
         const int DistCount    = 16;
@@ -28,51 +28,111 @@ namespace GameRes.Formats.Kurumi
             public int Distance; // match distance - 1
         }
 
-        readonly MemoryStream m_output;
-        readonly Token[]      m_tokens;
+        const int Lookahead    = MaxMatch + MinMatch; // needed to encode a position
+        const int BufferSize   = MaxDistance + 0x10000;
+
+        readonly Stream  m_output;
+        readonly bool    m_leave_open;
+        readonly Token[] m_tokens = new Token[BlockTokens];
+        readonly byte[]  m_data = new byte[BufferSize];
+        readonly int[]   m_head = new int[1 << HashBits];
+        readonly int[]   m_prev = new int[MaxDistance]; // ring buffer, MaxDistance is a power of 2
+        int     m_base;   // input position of m_data[0]
+        int     m_end;    // number of bytes received
+        int     m_pos;    // number of bytes encoded
+        int     m_count;  // tokens in the current block
         uint    m_bits;
         int     m_bit_count;
+        bool    m_disposed;
 
-        MpkCompressor (int input_length)
+        /// <summary>Compressed data is complete only after Dispose.</summary>
+        public MpkCompressor (Stream output, bool leave_open = false)
         {
-            m_output = new MemoryStream (input_length / 2 + 0x40);
-            m_tokens = new Token[Math.Min (BlockTokens, input_length)];
+            m_output = output;
+            m_leave_open = leave_open;
+            for (int i = 0; i < m_head.Length; ++i)
+                m_head[i] = -1;
         }
 
-        /// <returns>Stream containing compressed data.</returns>
-        public static MemoryStream Compress (byte[] input)
+        public override bool  CanRead { get { return false; } }
+        public override bool  CanSeek { get { return false; } }
+        public override bool CanWrite { get { return !m_disposed; } }
+        public override long   Length { get { throw new NotSupportedException(); } }
+        public override long Position
         {
-            var packer = new MpkCompressor (input.Length);
-            packer.Pack (input);
-            return packer.m_output;
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
         }
+        public override int Read (byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek (long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength (long value) { throw new NotSupportedException(); }
+        public override void Flush () { } // a partial block cannot be flushed
 
-        void Pack (byte[] data)
+        public override void Write (byte[] buffer, int offset, int count)
         {
-            int count = 0;
-            var head = new int[1 << HashBits];
-            var prev = new int[MaxDistance]; // ring buffer, MaxDistance is a power of 2
-            for (int i = 0; i < head.Length; ++i)
-                head[i] = -1;
-
-            int pos = 0;
-            while (pos < data.Length)
+            if (m_disposed)
+                throw new ObjectDisposedException ("MpkCompressor");
+            while (count > 0)
             {
+                if (m_end - m_base == BufferSize)
+                    Slide();
+                int chunk = Math.Min (count, BufferSize - (m_end - m_base));
+                Buffer.BlockCopy (buffer, offset, m_data, m_end - m_base, chunk);
+                m_end = checked (m_end + chunk);
+                offset += chunk;
+                count  -= chunk;
+                Encode (Lookahead);
+            }
+        }
+
+        protected override void Dispose (bool disposing)
+        {
+            if (disposing && !m_disposed)
+            {
+                Encode (1);
+                if (m_count > 0)
+                    PackBlock (m_count);
+                FlushBits();
+                m_disposed = true;
+                if (!m_leave_open)
+                    m_output.Dispose();
+            }
+            base.Dispose (disposing);
+        }
+
+        /// <summary>Discard data that is no longer reachable by matches.</summary>
+        void Slide ()
+        {
+            int shift = m_pos - m_base - MaxDistance;
+            if (shift <= 0)
+                return;
+            Buffer.BlockCopy (m_data, shift, m_data, 0, m_end - m_base - shift);
+            m_base += shift;
+        }
+
+        /// <summary>Encode while at least <paramref name="required"/> bytes are pending.</summary>
+        void Encode (int required)
+        {
+            while (m_end - m_pos >= required)
+            {
+                int current = m_pos - m_base;
                 int best_len = 0, best_dist = 0;
-                if (pos + MinMatch <= data.Length)
+                if (m_pos + MinMatch <= m_end)
                 {
-                    int max_len = Math.Min (MaxMatch, data.Length - pos);
-                    int limit = Math.Max (0, pos - MaxDistance + 1);
+                    int max_len = Math.Min (MaxMatch, m_end - m_pos);
+                    int limit = Math.Max (0, m_pos - MaxDistance + 1);
                     int chain = MaxChain;
-                    for (int cand = head[Hash (data, pos)]; cand >= limit && chain > 0; cand = prev[cand & (MaxDistance-1)], --chain)
+                    for (int cand = m_head[Hash (m_data, current)]; cand >= limit && chain > 0;
+                         cand = m_prev[cand & (MaxDistance-1)], --chain)
                     {
+                        int match = cand - m_base;
                         int len = 0;
-                        while (len < max_len && data[cand+len] == data[pos+len])
+                        while (len < max_len && m_data[match+len] == m_data[current+len])
                             ++len;
                         if (len > best_len)
                         {
                             best_len = len;
-                            best_dist = pos - cand;
+                            best_dist = m_pos - cand;
                             if (len >= max_len || len >= NiceMatch)
                                 break;
                         }
@@ -81,30 +141,27 @@ namespace GameRes.Formats.Kurumi
                 int step = 1;
                 if (best_len >= MinMatch)
                 {
-                    m_tokens[count++] = new Token { Symbol = best_len + 253, Distance = best_dist - 1 };
+                    m_tokens[m_count++] = new Token { Symbol = best_len + 253, Distance = best_dist - 1 };
                     step = best_len;
                 }
                 else
-                    m_tokens[count++] = new Token { Symbol = data[pos] };
+                    m_tokens[m_count++] = new Token { Symbol = m_data[current] };
 
-                for (; step > 0; --step, ++pos)
+                for (; step > 0; --step, ++m_pos)
                 {
-                    if (pos + MinMatch <= data.Length)
+                    if (m_pos + MinMatch <= m_end)
                     {
-                        int h = Hash (data, pos);
-                        prev[pos & (MaxDistance-1)] = head[h];
-                        head[h] = pos;
+                        int h = Hash (m_data, m_pos - m_base);
+                        m_prev[m_pos & (MaxDistance-1)] = m_head[h];
+                        m_head[h] = m_pos;
                     }
                 }
-                if (BlockTokens == count)
+                if (BlockTokens == m_count)
                 {
-                    PackBlock (count);
-                    count = 0;
+                    PackBlock (m_count);
+                    m_count = 0;
                 }
             }
-            if (count > 0)
-                PackBlock (count);
-            Flush();
         }
 
         static int Hash (byte[] data, int pos)
@@ -318,7 +375,7 @@ namespace GameRes.Formats.Kurumi
             }
         }
 
-        void Flush ()
+        void FlushBits ()
         {
             if (m_bit_count > 0)
                 m_output.WriteByte ((byte)(m_bits << (8 - m_bit_count)));
