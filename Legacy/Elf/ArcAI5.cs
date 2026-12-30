@@ -42,30 +42,36 @@ namespace GameRes.Formats.Elf
 
         public override ArcFile TryOpen (ArcView file)
         {
+            if (file.MaxOffset < 4 + EntrySize)
+                return null;
             int count = file.View.ReadUInt16 (0);
             if (!IsSaneCount (count))
                 return null;
-            int index_size = count * EntrySize;
-            long data_offset = 4 + index_size;
+            long data_offset = 4 + count * EntrySize;
             if (data_offset >= file.MaxOffset)
                 return null;
-            var index = file.View.ReadBytes (4, (uint)index_size);
-            DecryptIndex (index, file.View.ReadUInt16 (2));
+            ushort key = file.View.ReadUInt16 (2);
+            int shift = key & 7;
+            byte xor = (byte)(key >> 8);
 
-            int pos = 0;
+            // decrypt and validate one record at a time, so that foreign files are rejected early.
+            var record = new byte[EntrySize];
             var dir = new List<Entry> (count);
             for (int i = 0; i < count; ++i)
             {
-                var name = Binary.GetCString (index, pos, NameSize);
+                if (file.View.Read (4 + i * EntrySize, record, 0, EntrySize) != EntrySize)
+                    return null;
+                for (int j = 0; j < EntrySize; ++j)
+                    record[j] = (byte)(Binary.RotByteL (record[j], shift) ^ xor++);
+                var name = Binary.GetCString (record, 0, NameSize);
                 if (!IsValidName (name))
                     return null;
                 var entry = Create<Entry> (name);
-                entry.Offset = data_offset + index.ToUInt32 (pos+0xE);
-                entry.Size   = index.ToUInt16 (pos+0x12);
+                entry.Offset = data_offset + record.ToUInt32 (0xE);
+                entry.Size   = record.ToUInt16 (0x12);
                 if (!entry.CheckPlacement (file.MaxOffset))
                     return null;
                 dir.Add (entry);
-                pos += EntrySize;
             }
             return new ArcFile (file, this, dir);
         }
@@ -76,18 +82,8 @@ namespace GameRes.Formats.Elf
                 return base.OpenEntry (arc, entry);
             using (var input = arc.File.CreateStream (entry.Offset+1, entry.Size-1))
             {
-                var data = LzssUnpack (input);
-                return new BinMemoryStream (data, entry.Name);
-            }
-        }
-
-        static void DecryptIndex (byte[] index, ushort key)
-        {
-            int shift = key & 7;
-            byte xor = (byte)(key >> 8);
-            for (int i = 0; i < index.Length; ++i)
-            {
-                index[i] = (byte)(Binary.RotByteL (index[i], shift) ^ xor++);
+                var data = LzssUnpack (input, (int)entry.Size-1);
+                return new BinMemoryStream (data.GetBuffer(), 0, (int)data.Length, entry.Name);
             }
         }
 
@@ -103,15 +99,16 @@ namespace GameRes.Formats.Elf
             return true;
         }
 
-        static byte[] LzssUnpack (Stream input)
+        static MemoryStream LzssUnpack (Stream input, int packed_size)
         {
             var frame = new byte[0x800];
             for (int i = 0; i < frame.Length; ++i)
                 frame[i] = 0x20;
             int frame_pos = 0x7EF;
             using (var bits = new MsbBitStream (input, true))
-            using (var output = new MemoryStream())
             {
+                // typical data expands less than 4 times
+                var output = new MemoryStream (packed_size * 4);
                 for (;;)
                 {
                     int ctl = bits.GetNextBit();
@@ -139,7 +136,8 @@ namespace GameRes.Formats.Elf
                         }
                     }
                 }
-                return output.ToArray();
+                output.Position = 0;
+                return output;
             }
         }
     }

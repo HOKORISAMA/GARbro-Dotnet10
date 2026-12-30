@@ -76,8 +76,12 @@ namespace GameRes.Formats.Elf
         public const int DataOffset = 41;
         public const int RowSize    = 0x50;
 
+        const int MaxInputSize = 0x80000;
+
         IBinaryStream   m_input;
         ImageMetaData   m_info;
+        byte[]          m_data;
+        int             m_pos;
         byte[]          m_work = new byte[0x10000];
         int             m_bits;
         int             m_bit_count;
@@ -99,6 +103,8 @@ namespace GameRes.Formats.Elf
             m_input.Position = 9;
             Palette = ReadPalette();
             m_input.Position = DataOffset;
+            int data_size = (int)System.Math.Min (m_input.Length - DataOffset, MaxInputSize);
+            m_data = m_input.ReadBytes (data_size);
             var planes = UnpackPlanes();
 
             int width = m_info.iWidth;
@@ -195,7 +201,7 @@ namespace GameRes.Formats.Elf
                 {
                     UnpackLiteral (dst);
                     dst = (dst + 4) & 0xFFFF;
-                    remaining = (remaining - 1) & 0xFFFF;
+                    --remaining;
                 }
                 else
                 {
@@ -235,7 +241,11 @@ namespace GameRes.Formats.Elf
                     }
                     int src = (offset + delta * 4 + dst) & 0xFFFF;
                     int length = GetLength();
-                    remaining = (remaining - length) & 0xFFFF;
+                    // a run never crosses the strip end; without this a corrupt stream
+                    // keeps copying until the guard expires.
+                    if (length > remaining)
+                        throw new InvalidFormatException();
+                    remaining -= length;
                     for (int i = length * 4; i > 0; --i)
                     {
                         m_work[dst] = m_work[src];
@@ -299,9 +309,8 @@ namespace GameRes.Formats.Elf
 
         int NextByte ()
         {
-            int b = m_input.ReadByte();
-            if (-1 != b)
-                return b;
+            if (m_pos < m_data.Length)
+                return m_data[m_pos++];
             // decoder may read slightly past the end of a valid stream
             if (++m_overrun > 64)
                 throw new InvalidFormatException ("Unexpected end of GP4 stream");
