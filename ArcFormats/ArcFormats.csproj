@@ -363,6 +363,9 @@
     <Compile Include="DjSystem\ArcDAT.cs" />
     <Compile Include="DxLib\DxKey.cs" />
     <Compile Include="elf\ArcAi5DAT.cs" />
+    <Compile Include="elf\ArcAiw.cs" />
+    <Compile Include="elf\ArcMDD.cs" />
+    <Compile Include="elf\ImageGPX.cs" />
     <Compile Include="elf\ImageRMT.cs" />
     <Compile Include="EmbeddedResource.cs" />
     <Compile Include="Emote\ImageDREF.cs" />
