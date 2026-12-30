@@ -28,6 +28,7 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Controls;
 using GameRes.Compression;
@@ -49,6 +50,46 @@ namespace GameRes.Formats.Gs
             : base (arc, impl, dir)
         {
         }
+    }
+
+    /// <summary>
+    /// XORs every complete 32-bit word with a key derived from the entry name.
+    /// Trailing bytes are left as is.
+    /// </summary>
+    internal sealed class GsPackTransform : ICryptoTransform
+    {
+        readonly byte[] m_key;
+
+        public GsPackTransform (string name)
+        {
+            int key = 0;
+            foreach (char c in name)
+                key = key * 37 + (c | 0x20);
+            m_key = BitConverter.GetBytes (key);
+        }
+
+        public bool          CanReuseTransform { get { return true; } }
+        public bool CanTransformMultipleBlocks { get { return true; } }
+        public int              InputBlockSize { get { return 4; } }
+        public int             OutputBlockSize { get { return 4; } }
+
+        public int TransformBlock (byte[] input, int offset, int count, byte[] output, int out_offset)
+        {
+            for (int i = 0; i < count; ++i)
+                output[out_offset+i] = (byte)(input[offset+i] ^ m_key[i & 3]);
+            return count;
+        }
+
+        public byte[] TransformFinalBlock (byte[] input, int offset, int count)
+        {
+            var output = new byte[count];
+            int aligned = count & ~3;
+            TransformBlock (input, offset, aligned, output, 0);
+            Buffer.BlockCopy (input, offset+aligned, output, aligned, count-aligned);
+            return output;
+        }
+
+        public void Dispose () { }
     }
 
     [Export(typeof(ArchiveFormat))]
@@ -149,7 +190,7 @@ namespace GameRes.Formats.Gs
             if (null == garc)
                 return base.OpenEntry (arc, entry);
             var data = garc.File.View.ReadBytes (entry.Offset, entry.Size);
-            DecryptData (data, data.Length, entry.Name);
+            DecryptData (data, entry.Name);
             return new BinMemoryStream (data, entry.Name);
         }
 
@@ -220,29 +261,24 @@ namespace GameRes.Formats.Gs
             var index = new byte[files.Count * entry_size];
             output.Position = start + DataOffset;
             var padding = new byte[4];
-            var buffer = new byte[0x10000];
             for (int i = 0; i < files.Count; ++i)
             {
                 if (null != callback)
                     callback (i, files[i], arcStrings.MsgAddingFile);
                 uint offset = checked ((uint)(output.Position - start - DataOffset));
-                uint size = 0;
+                uint size;
                 using (var input = File.OpenRead (files[i].Name))
                 {
-                    int read;
-                    do
+                    size = checked ((uint)input.Length);
+                    if (gs_options.EncryptData)
                     {
-                        // fill the whole buffer so that only the last chunk can be unaligned
-                        read = 0;
-                        int n;
-                        while (read < buffer.Length && (n = input.Read (buffer, read, buffer.Length - read)) > 0)
-                            read += n;
-                        if (gs_options.EncryptData)
-                            DecryptData (buffer, read, names[i]); // XOR, same operation both ways
-                        output.Write (buffer, 0, read);
-                        size = checked (size + (uint)read);
+                        using (var proxy = new ProxyStream (output, true))
+                        using (var encrypted = new CryptoStream (proxy, new GsPackTransform (names[i]),
+                                                                 CryptoStreamMode.Write))
+                            input.CopyTo (encrypted);
                     }
-                    while (read == buffer.Length);
+                    else
+                        input.CopyTo (output);
                 }
                 output.Write (padding, 0, -(int)size & 3);
 
@@ -306,7 +342,7 @@ namespace GameRes.Formats.Gs
             output.Position = end;
         }
 
-        void DecryptData (byte[] data, int length, string key)
+        void DecryptData (byte[] data, string key)
         {
             int numkey = 0;
             for (int i = 0; i < key.Length; ++i)
@@ -316,7 +352,7 @@ namespace GameRes.Formats.Gs
                 fixed (byte* data8 = data)
                 {
                     int* data32 = (int*)data8;
-                    for (int count = length / 4; count > 0; --count)
+                    for (int count = data.Length / 4; count > 0; --count)
                         *data32++ ^= numkey;
                 }
             }
