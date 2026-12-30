@@ -219,6 +219,7 @@
     <Compile Include="Pisckiss\Image1.cs" />
     <Compile Include="Rune\ArcYK.cs" />
     <Compile Include="Sarang\ImageABC.cs" />
+    <Compile Include="Sogna\ArcANM.cs" />
     <Compile Include="Sogna\ArcSGS.cs" />
     <Compile Include="Sophia\ArcNOR.cs" />
     <Compile Include="SplushWave\ArcDAT.cs" />
