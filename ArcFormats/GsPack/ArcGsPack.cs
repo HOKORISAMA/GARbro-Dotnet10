@@ -28,11 +28,21 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Windows.Controls;
 using GameRes.Compression;
+using GameRes.Formats.Strings;
 using GameRes.Utility;
 
 namespace GameRes.Formats.Gs
 {
+    public class GsPackOptions : ResourceOptions
+    {
+        public int        Version { get; set; }
+        public bool CompressIndex { get; set; }
+        public bool   EncryptData { get; set; }
+    }
+
     internal class GsPackArchive : ArcFile
     {
         public GsPackArchive (ArcView arc, ArchiveFormat impl, ICollection<Entry> dir)
@@ -48,7 +58,7 @@ namespace GameRes.Formats.Gs
         public override string Description { get { return "GsPack resource archive"; } }
         public override uint     Signature { get { return 0x61746144; } } // 'Data'
         public override bool  IsHierarchic { get { return false; } }
-        public override bool      CanWrite { get { return false; } }
+        public override bool      CanWrite { get { return true; } }
 
         public PakOpener ()
         {
@@ -139,11 +149,166 @@ namespace GameRes.Formats.Gs
             if (null == garc)
                 return base.OpenEntry (arc, entry);
             var data = garc.File.View.ReadBytes (entry.Offset, entry.Size);
-            DecryptData (data, entry.Name);
+            DecryptData (data, data.Length, entry.Name);
             return new BinMemoryStream (data, entry.Name);
         }
 
-        void DecryptData (byte[] data, string key)
+        const int NameSize    = 0x40;
+        const int DataOffset  = 0x800;
+
+        // extensions GARbro or other extractors append to extensionless entry names
+        static readonly string[] AddedExtensions = { ".scw", ".png", ".ogg", ".bmp", ".jpg", ".wav" };
+
+        public override ResourceOptions GetDefaultOptions ()
+        {
+            return new GsPackOptions { Version = 5, CompressIndex = true, EncryptData = false };
+        }
+
+        public override ResourceOptions GetOptions (object widget)
+        {
+            var panel = widget as StackPanel;
+            if (null == panel)
+                return GetDefaultOptions();
+            var version = (ComboBox)panel.Children[0];
+            return new GsPackOptions {
+                Version       = 0 == version.SelectedIndex ? 5 : 4,
+                CompressIndex = true == ((CheckBox)panel.Children[1]).IsChecked,
+                EncryptData   = true == ((CheckBox)panel.Children[2]).IsChecked,
+            };
+        }
+
+        public override object GetCreationWidget ()
+        {
+            var panel = new StackPanel();
+            var version = new ComboBox { ItemsSource = new[] { "DataPack5", "GsPack4" }, SelectedIndex = 0 };
+            panel.Children.Add (version);
+            panel.Children.Add (new CheckBox { Content = "Compress index", IsChecked = true });
+            panel.Children.Add (new CheckBox { Content = "Encrypt files", IsChecked = false });
+            return panel;
+        }
+
+        public override void Create (Stream output, IEnumerable<Entry> list, ResourceOptions options,
+                                     EntryCallback callback)
+        {
+            var gs_options = GetOptions<GsPackOptions> (options);
+            bool is_v5 = gs_options.Version >= 5;
+            int entry_size = is_v5 ? 0x68 : 0x48;
+
+            var encoding = Encodings.cp932.WithFatalFallback();
+            var files = new List<Entry>();
+            var names = new List<string>();
+            var used = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in list)
+            {
+                var name = Path.GetFileName (entry.Name);
+                if (name.Equals ("_gspack.json", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var ext = Path.GetExtension (name);
+                if (AddedExtensions.Contains (ext, StringComparer.OrdinalIgnoreCase))
+                    name = name.Substring (0, name.Length - ext.Length);
+                if (0 == name.Length || encoding.GetByteCount (name) >= NameSize)
+                    throw new InvalidFileName (entry.Name, "File name is empty or too long");
+                if (!used.Add (name))
+                    throw new InvalidFileName (entry.Name, "Duplicate entry name");
+                files.Add (entry);
+                names.Add (name);
+            }
+            if (!IsSaneCount (files.Count))
+                throw new InvalidFormatException();
+            if (null != callback)
+                callback (files.Count+1, null, null);
+
+            long start = output.Position;
+            var index = new byte[files.Count * entry_size];
+            output.Position = start + DataOffset;
+            var padding = new byte[4];
+            var buffer = new byte[0x10000];
+            for (int i = 0; i < files.Count; ++i)
+            {
+                if (null != callback)
+                    callback (i, files[i], arcStrings.MsgAddingFile);
+                uint offset = checked ((uint)(output.Position - start - DataOffset));
+                uint size = 0;
+                using (var input = File.OpenRead (files[i].Name))
+                {
+                    int read;
+                    do
+                    {
+                        // fill the whole buffer so that only the last chunk can be unaligned
+                        read = 0;
+                        int n;
+                        while (read < buffer.Length && (n = input.Read (buffer, read, buffer.Length - read)) > 0)
+                            read += n;
+                        if (gs_options.EncryptData)
+                            DecryptData (buffer, read, names[i]); // XOR, same operation both ways
+                        output.Write (buffer, 0, read);
+                        size = checked (size + (uint)read);
+                    }
+                    while (read == buffer.Length);
+                }
+                output.Write (padding, 0, -(int)size & 3);
+
+                int pos = i * entry_size;
+                encoding.GetBytes (names[i], 0, names[i].Length, index, pos);
+                LittleEndian.Pack (offset, index, pos+0x40);
+                LittleEndian.Pack (size, index, pos+0x44);
+                if (is_v5)
+                {
+                    var info = new FileInfo (files[i].Name);
+                    LittleEndian.Pack (1, index, pos+0x48);
+                    LittleEndian.Pack (1, index, pos+0x4C);
+                    LittleEndian.Pack (info.CreationTimeUtc.ToFileTimeUtc(),   index, pos+0x50);
+                    LittleEndian.Pack (info.LastAccessTimeUtc.ToFileTimeUtc(), index, pos+0x58);
+                    LittleEndian.Pack (info.LastWriteTimeUtc.ToFileTimeUtc(),  index, pos+0x60);
+                }
+            }
+            if (null != callback)
+                callback (files.Count, null, arcStrings.MsgWritingIndex);
+
+            long index_offset = output.Position - start;
+            if (index_offset > int.MaxValue)
+                throw new FileSizeException();
+            int packed_size = 0;
+            if (gs_options.CompressIndex)
+            {
+                using (var packed = new MemoryStream())
+                {
+                    using (var lzss = new LzssWriter (packed, true))
+                        lzss.Write (index, 0, index.Length);
+                    index = packed.ToArray();
+                }
+                if (index.Length > 0xffffff)
+                    throw new FileSizeException();
+                for (int i = 0; i < index.Length; ++i)
+                    index[i] ^= (byte)i;
+                packed_size = index.Length;
+            }
+            output.Write (index, 0, index.Length);
+            long end = output.Position;
+
+            uint flags = 0;
+            if (gs_options.CompressIndex)
+                flags |= 1;
+            if (gs_options.EncryptData)
+                flags |= 2;
+            output.Position = start;
+            using (var header = new BinaryWriter (output, Encoding.ASCII, true))
+            {
+                var magic = new byte[0x30];
+                Encoding.ASCII.GetBytes (is_v5 ? "DataPack5" : "GsPack4").CopyTo (magic, 0);
+                header.Write (magic);
+                header.Write ((ushort)1);                 // minor version
+                header.Write ((ushort)(is_v5 ? 5 : 4));   // major version
+                header.Write (packed_size);
+                header.Write (flags);
+                header.Write (files.Count);
+                header.Write (DataOffset);
+                header.Write ((int)index_offset);
+            }
+            output.Position = end;
+        }
+
+        void DecryptData (byte[] data, int length, string key)
         {
             int numkey = 0;
             for (int i = 0; i < key.Length; ++i)
@@ -153,7 +318,7 @@ namespace GameRes.Formats.Gs
                 fixed (byte* data8 = data)
                 {
                     int* data32 = (int*)data8;
-                    for (int count = data.Length / 4; count > 0; --count)
+                    for (int count = length / 4; count > 0; --count)
                         *data32++ ^= numkey;
                 }
             }

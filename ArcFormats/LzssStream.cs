@@ -121,6 +121,226 @@ namespace GameRes.Compression
         public LzssSettings   Config  { get { return Reader.Settings; } }
     }
 
+    /// <summary>
+    /// Streaming LZSS compressor, counterpart of LzssReader with its default settings
+    /// (4096-byte zero-filled frame, initial position 0xFEE). Memory use does not depend
+    /// on input size. The stream is complete only after Dispose.
+    /// </summary>
+    public sealed unsafe class LzssWriter : Stream
+    {
+        const int N = 0x1000, F = 18, Threshold = 2, Nil = N;
+
+        readonly Stream m_output;
+        readonly bool   m_leave_open;
+        readonly int[]  m_tree = new int[(N + 1) + (N + 257) + (N + 1)];
+        readonly byte[] m_text = new byte[N + F - 1];
+        readonly byte[] m_code = new byte[17];
+
+        // valid only while the arrays are pinned
+        int* lson, rson, dad;
+        byte* text;
+
+        int  m_s = 0, m_r = N - F;
+        int  m_len;        // bytes in the lookahead
+        int  m_advance;    // bytes to shift in before the next token, 0 while priming
+        int  m_match_pos, m_match_len;
+        int  m_code_len = 1;
+        int  m_mask = 1;
+        bool m_disposed;
+
+        public LzssWriter (Stream output, bool leave_open = false)
+        {
+            m_output = output;
+            m_leave_open = leave_open;
+            for (int i = N + 1; i <= N + 256; ++i)
+                m_tree[(N + 1) + i] = Nil;
+            for (int i = 0; i < N; ++i)
+                m_tree[(N + 1) + (N + 257) + i] = Nil;
+        }
+
+        public override bool  CanRead { get { return false; } }
+        public override bool  CanSeek { get { return false; } }
+        public override bool CanWrite { get { return !m_disposed; } }
+        public override long   Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override int Read (byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek (long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength (long value) { throw new NotSupportedException(); }
+        public override void Flush () { } // a partial code group cannot be flushed
+
+        public override void Write (byte[] buffer, int offset, int count)
+        {
+            if (m_disposed)
+                throw new ObjectDisposedException ("LzssWriter");
+            if (offset < 0 || count < 0 || count > buffer.Length - offset)
+                throw new ArgumentOutOfRangeException();
+            fixed (int* tree = m_tree)
+            fixed (byte* frame = m_text)
+            {
+                Attach (tree, frame);
+                for (int end = offset + count; offset < end; ++offset)
+                {
+                    byte c = buffer[offset];
+                    if (0 == m_advance)
+                    {
+                        text[m_r + m_len] = c;
+                        if (++m_len == F)
+                            Prime();
+                        continue;
+                    }
+                    Delete (m_s);
+                    text[m_s] = c;
+                    if (m_s < F - 1)
+                        text[m_s + N] = c;
+                    m_s = (m_s + 1) & (N - 1);
+                    m_r = (m_r + 1) & (N - 1);
+                    Insert (m_r);
+                    if (0 == --m_advance)
+                        Encode();
+                }
+            }
+        }
+
+        protected override void Dispose (bool disposing)
+        {
+            if (disposing && !m_disposed)
+            {
+                Finish();
+                m_disposed = true;
+                if (!m_leave_open)
+                    m_output.Dispose();
+            }
+            base.Dispose (disposing);
+        }
+
+        void Finish ()
+        {
+            fixed (int* tree = m_tree)
+            fixed (byte* frame = m_text)
+            {
+                Attach (tree, frame);
+                if (0 == m_advance && m_len > 0)
+                    Prime();
+                while (m_len > 0)
+                {
+                    Delete (m_s);
+                    m_s = (m_s + 1) & (N - 1);
+                    m_r = (m_r + 1) & (N - 1);
+                    if (--m_len != 0)
+                        Insert (m_r);
+                    if (0 == --m_advance && m_len > 0)
+                        Encode();
+                }
+            }
+            if (m_code_len > 1)
+                m_output.Write (m_code, 0, m_code_len);
+        }
+
+        void Attach (int* tree, byte* frame)
+        {
+            lson = tree;
+            rson = tree + (N + 1);
+            dad  = tree + (N + 1) + (N + 257);
+            text = frame;
+        }
+
+        void Prime ()
+        {
+            for (int i = 1; i <= F; ++i)
+                Insert (m_r - i);
+            Insert (m_r);
+            Encode();
+        }
+
+        void Encode ()
+        {
+            if (m_match_len > m_len)
+                m_match_len = m_len;
+            if (m_match_len <= Threshold)
+            {
+                m_match_len = 1;
+                m_code[0] |= (byte)m_mask;
+                m_code[m_code_len++] = text[m_r];
+            }
+            else
+            {
+                m_code[m_code_len++] = (byte)m_match_pos;
+                m_code[m_code_len++] = (byte)(((m_match_pos >> 4) & 0xF0) | (m_match_len - (Threshold + 1)));
+            }
+            if (0x100 == (m_mask <<= 1))
+            {
+                m_output.Write (m_code, 0, m_code_len);
+                m_code[0] = 0;
+                m_code_len = 1;
+                m_mask = 1;
+            }
+            m_advance = m_match_len;
+        }
+
+        void Insert (int rr)
+        {
+            int cmp = 1; m_match_len = 0;
+            byte* key = text + rr;
+            int p = N + 1 + key[0];
+            rson[rr] = lson[rr] = Nil;
+            for (; ; )
+            {
+                if (cmp >= 0)
+                {
+                    if (rson[p] != Nil) p = rson[p];
+                    else { rson[p] = rr; dad[rr] = p; return; }
+                }
+                else
+                {
+                    if (lson[p] != Nil) p = lson[p];
+                    else { lson[p] = rr; dad[rr] = p; return; }
+                }
+                int i = 1;
+                byte* pb = text + p;
+                for (; i < F; i++)
+                {
+                    cmp = key[i] - pb[i];
+                    if (cmp != 0) break;
+                }
+                if (i > m_match_len)
+                {
+                    m_match_pos = p;
+                    if ((m_match_len = i) >= F) break;
+                }
+            }
+            dad[rr] = dad[p]; lson[rr] = lson[p]; rson[rr] = rson[p];
+            dad[lson[p]] = rr; dad[rson[p]] = rr;
+            if (rson[dad[p]] == p) rson[dad[p]] = rr; else lson[dad[p]] = rr;
+            dad[p] = Nil;
+        }
+
+        void Delete (int p)
+        {
+            int q;
+            if (dad[p] == Nil) return;
+            if (rson[p] == Nil) q = lson[p];
+            else if (lson[p] == Nil) q = rson[p];
+            else
+            {
+                q = lson[p];
+                if (rson[q] != Nil)
+                {
+                    do { q = rson[q]; } while (rson[q] != Nil);
+                    rson[dad[q]] = lson[q]; dad[lson[q]] = dad[q];
+                    lson[q] = lson[p]; dad[lson[p]] = q;
+                }
+                rson[q] = rson[p]; dad[rson[p]] = q;
+            }
+            dad[q] = dad[p];
+            if (rson[dad[p]] == p) rson[dad[p]] = q; else lson[dad[p]] = q;
+            dad[p] = Nil;
+        }
+    }
+
     public class LzssReader : IDisposable
     {
         BinaryReader    m_input;
