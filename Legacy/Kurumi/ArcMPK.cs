@@ -27,6 +27,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
+using System.Linq;
+using System.Text;
+using GameRes.Formats.Strings;
 using GameRes.Utility;
 
 namespace GameRes.Formats.Kurumi
@@ -38,7 +41,7 @@ namespace GameRes.Formats.Kurumi
         public override string Description { get { return "Kurumi resource archive"; } }
         public override uint     Signature { get { return 0; } }
         public override bool  IsHierarchic { get { return false; } }
-        public override bool      CanWrite { get { return false; } }
+        public override bool      CanWrite { get { return true; } }
 
         public override ArcFile TryOpen (ArcView file)
         {
@@ -78,6 +81,98 @@ namespace GameRes.Formats.Kurumi
             if (null == pent || !pent.IsPacked)
                 return base.OpenEntry (arc, entry);
             return Decompress (arc.File, entry.Offset, entry.Size).AsStream;
+        }
+
+        const int NameSize = 0xF8;
+
+        /// <summary>
+        /// Create version 1 archive. Entries are stored under their file names, blocks
+        /// that do not shrink are stored uncompressed.
+        /// </summary>
+        public override void Create (Stream output, IEnumerable<Entry> list, ResourceOptions options,
+                                     EntryCallback callback)
+        {
+            var entries = list.ToList();
+            if (!IsSaneCount (entries.Count))
+                throw new InvalidFormatException();
+
+            var encoding = Encodings.cp932.WithFatalFallback();
+            var names = new List<byte[]> (entries.Count);
+            var used = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                var name = Path.GetFileName (entry.Name);
+                var bytes = encoding.GetBytes (name);
+                if (bytes.Length >= NameSize)
+                    throw new InvalidFileName (entry.Name, "File name is too long");
+                if (!used.Add (name))
+                    throw new InvalidFileName (entry.Name, "Duplicate file name");
+                names.Add (bytes);
+            }
+            if (null != callback)
+                callback (entries.Count+1, null, null);
+
+            // index precedes data, but its size is only known once data is compressed
+            using (var data = new FileStream (Path.GetTempFileName(), FileMode.Create, FileAccess.ReadWrite,
+                                              FileShare.None, 0x10000, FileOptions.DeleteOnClose))
+            using (var index = new MemoryStream())
+            using (var writer = new BinaryWriter (index))
+            {
+                for (int i = 0; i < entries.Count; ++i)
+                {
+                    if (null != callback)
+                        callback (i, entries[i], arcStrings.MsgAddingFile);
+                    var content = File.ReadAllBytes (entries[i].Name);
+                    uint offset = checked ((uint)data.Position);
+                    WriteBlock (data, content);
+
+                    writer.Write (names[i]);
+                    writer.Write (new byte[NameSize - names[i].Length]);
+                    writer.Write (offset);
+                    writer.Write (checked ((uint)(data.Position - offset)));
+                    writer.Write (content.Length);
+                }
+                writer.Flush();
+                if (null != callback)
+                    callback (entries.Count, null, arcStrings.MsgWritingIndex);
+
+                using (var index_block = new MemoryStream())
+                {
+                    WriteBlock (index_block, index.ToArray());
+                    using (var header = new BinaryWriter (output, Encoding.ASCII, true))
+                    {
+                        header.Write ((byte)'M');
+                        header.Write ((byte)'P');
+                        header.Write ((byte)1); // version
+                        header.Write ((byte)0);
+                        header.Write (entries.Count);
+                        header.Write ((uint)(12 + index_block.Length));
+                    }
+                    index_block.WriteTo (output);
+                }
+                data.Position = 0;
+                data.CopyTo (output);
+            }
+        }
+
+        /// <summary>
+        /// Block header: unpacked size, stored size (both big-endian), compression flag.
+        /// </summary>
+        static void WriteBlock (Stream output, byte[] data)
+        {
+            var packed = MpkCompressor.Compress (data);
+            bool is_packed = packed.Length < data.Length;
+            using (var writer = new BinaryWriter (output, Encoding.ASCII, true))
+            {
+                writer.Write (Binary.BigEndian (data.Length));
+                writer.Write (Binary.BigEndian (is_packed ? (int)packed.Length : data.Length));
+                writer.Write ((byte)(is_packed ? 1 : 0));
+                writer.Flush();
+                if (is_packed)
+                    packed.WriteTo (output);
+                else
+                    output.Write (data, 0, data.Length);
+            }
         }
 
         IBinaryStream Decompress (ArcView file, long offset, uint packed_size)
