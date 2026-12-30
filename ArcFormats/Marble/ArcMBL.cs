@@ -28,14 +28,20 @@ using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Controls;
 using GameRes.Compression;
 using GameRes.Formats.Strings;
+using GameRes.Utility;
 
 namespace GameRes.Formats.Marble
 {
     public class MblOptions : ResourceOptions
     {
         public string PassPhrase;
+        public int    NameLength; // 0 = variable
+        public bool   KeepExtensions;
     }
 
     public class MblArchive : ArcFile
@@ -55,6 +61,34 @@ namespace GameRes.Formats.Marble
         public Dictionary<string, string> KnownKeys;
     }
 
+    /// <summary>Script encryption: XOR with the passphrase, or byte negation if it is empty.</summary>
+    internal sealed class MblScriptTransform : ByteTransform
+    {
+        readonly byte[] m_key;
+        int             m_pos;
+
+        public MblScriptTransform (byte[] key)
+        {
+            m_key = key;
+        }
+
+        public override int TransformBlock (byte[] input, int offset, int count, byte[] output, int out_offset)
+        {
+            for (int i = 0; i < count; ++i)
+            {
+                byte b = input[offset+i];
+                if (0 == m_key.Length)
+                    output[out_offset+i] = (byte)-b;
+                else
+                {
+                    output[out_offset+i] = (byte)(b ^ m_key[m_pos]);
+                    m_pos = (m_pos + 1) % m_key.Length;
+                }
+            }
+            return count;
+        }
+    }
+
     [Export(typeof(ArchiveFormat))]
     public class MblOpener : ArchiveFormat
     {
@@ -62,7 +96,7 @@ namespace GameRes.Formats.Marble
         public override string Description { get { return "Marble engine resource archive"; } }
         public override uint     Signature { get { return 0; } }
         public override bool  IsHierarchic { get { return false; } }
-        public override bool      CanWrite { get { return false; } }
+        public override bool      CanWrite { get { return true; } }
 
         public MblOpener ()
         {
@@ -206,6 +240,123 @@ namespace GameRes.Formats.Marble
         public override ResourceOptions GetDefaultOptions ()
         {
             return new MblOptions { PassPhrase = Properties.Settings.Default.MBLPassPhrase };
+        }
+
+        public override ResourceOptions GetOptions (object widget)
+        {
+            var panel = widget as StackPanel;
+            if (null == panel) // passphrase widget used for reading
+                return GetDefaultOptions();
+            var layout = (ComboBox)panel.Children[0];
+            return new MblOptions {
+                NameLength     = 1 == layout.SelectedIndex ? 0x10 : 2 == layout.SelectedIndex ? 0x38 : 0,
+                PassPhrase     = ((TextBox)panel.Children[2]).Text,
+                KeepExtensions = true == ((CheckBox)panel.Children[3]).IsChecked,
+            };
+        }
+
+        public override object GetCreationWidget ()
+        {
+            var panel = new StackPanel();
+            panel.Children.Add (new ComboBox {
+                ItemsSource = new[] { "Variable name length", "16-byte names", "56-byte names" },
+                SelectedIndex = 0,
+            });
+            panel.Children.Add (new TextBlock { Text = "Script passphrase (may be empty)" });
+            panel.Children.Add (new TextBox());
+            panel.Children.Add (new CheckBox { Content = "Keep file extensions", IsChecked = false });
+            return panel;
+        }
+
+        // extensions that GARbro appends to names based on file contents
+        static readonly string[] DetectedExtensions = { ".prs", ".ogg", ".wav", ".bmp", ".png" };
+
+        public override void Create (Stream output, IEnumerable<Entry> list, ResourceOptions options,
+                                     EntryCallback callback)
+        {
+            var mbl_options = GetOptions<MblOptions> (options);
+            var key = Encodings.cp932.GetBytes (mbl_options.PassPhrase ?? "");
+            var encoding = Encodings.cp932.WithFatalFallback();
+
+            var files = list.ToList();
+            if (!IsSaneCount (files.Count))
+                throw new InvalidFormatException();
+            var names = new List<byte[]> (files.Count);
+            var used = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in files)
+            {
+                var name = Path.GetFileName (entry.Name);
+                var ext = Path.GetExtension (name);
+                if (!mbl_options.KeepExtensions && DetectedExtensions.Contains (ext, StringComparer.OrdinalIgnoreCase))
+                    name = name.Substring (0, name.Length - ext.Length);
+                name = name.ToUpperInvariant();
+                if (!used.Add (name))
+                    throw new InvalidFileName (entry.Name, "Duplicate entry name");
+                if (name.EndsWith (".S")) // extension is stored after the terminating zero
+                    name = name.Substring (0, name.Length-2) + "\0S";
+                names.Add (encoding.GetBytes (name));
+            }
+            int name_length = mbl_options.NameLength;
+            bool is_variable = 0 == name_length;
+            if (is_variable)
+                name_length = names.Max (n => n.Length) + 1;
+            for (int i = 0; i < names.Count; ++i)
+            {
+                if (names[i].Length > name_length || name_length > 0xff)
+                    throw new InvalidFileName (files[i].Name, "File name is too long");
+            }
+            if (null != callback)
+                callback (files.Count+1, null, null);
+
+            int header_size = is_variable ? 8 : 4;
+            int record_size = name_length + 8;
+            var index = new byte[files.Count * record_size];
+            long start = output.Position;
+            output.Position = start + header_size + index.Length;
+            for (int i = 0; i < files.Count; ++i)
+            {
+                if (null != callback)
+                    callback (i, files[i], arcStrings.MsgAddingFile);
+                var path = Path.GetFullPath (files[i].Name);
+                uint offset = checked ((uint)(output.Position - start));
+                uint size;
+                using (var input = File.OpenRead (path))
+                {
+                    size = checked ((uint)input.Length);
+                    if (0 == size)
+                        throw new InvalidFileName (files[i].Name, "Empty files cannot be stored");
+                    // same rule as reading: *.s files, and everything in a "*_data" archive
+                    var dir_name = Path.GetFileName (Path.GetDirectoryName (path)) ?? "";
+                    if (path.EndsWith (".s", StringComparison.OrdinalIgnoreCase)
+                        || dir_name.EndsWith ("_data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (var proxy = new ProxyStream (output, true))
+                        using (var encrypted = new CryptoStream (proxy, new MblScriptTransform (key),
+                                                                 CryptoStreamMode.Write))
+                            input.CopyTo (encrypted);
+                    }
+                    else
+                        input.CopyTo (output);
+                }
+
+                int pos = i * record_size;
+                Buffer.BlockCopy (names[i], 0, index, pos, names[i].Length);
+                LittleEndian.Pack (offset, index, pos+name_length);
+                LittleEndian.Pack (size, index, pos+name_length+4);
+            }
+            if (null != callback)
+                callback (files.Count, null, arcStrings.MsgWritingIndex);
+
+            long end = output.Position;
+            output.Position = start;
+            using (var writer = new BinaryWriter (output, Encoding.ASCII, true))
+            {
+                writer.Write (files.Count);
+                if (is_variable)
+                    writer.Write (name_length);
+                writer.Write (index);
+            }
+            output.Position = end;
         }
 
         public override object GetAccessWidget ()

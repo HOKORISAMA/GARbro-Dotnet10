@@ -47,10 +47,149 @@ namespace GameRes.Formats.Marble
         public override string         Tag { get { return "PRS"; } }
         public override string Description { get { return "Marble engine image format"; } }
         public override uint     Signature { get { return 0; } }
+        public override bool      CanWrite { get { return true; } }
 
         public override void Write (Stream file, ImageData image)
         {
-            throw new NotImplementedException ("PrsFormat.Write not implemented");
+            BitmapSource bitmap = image.Bitmap;
+            bool has_alpha = PixelFormats.Bgra32 == bitmap.Format || PixelFormats.Pbgra32 == bitmap.Format
+                             || null != bitmap.Palette;
+            var format = has_alpha ? PixelFormats.Bgra32 : PixelFormats.Bgr24;
+            if (bitmap.Format != format)
+                bitmap = new FormatConvertedBitmap (bitmap, format, null, 0);
+            int width  = bitmap.PixelWidth;
+            int height = bitmap.PixelHeight;
+            if (width > 0xFFFF || height > 0xFFFF)
+                throw new InvalidFormatException ("Image is too large");
+            int depth = has_alpha ? 4 : 3;
+            var pixels = new byte[width * depth * height];
+            bitmap.CopyPixels (pixels, width * depth, 0);
+
+            byte flag = 0;
+            if (has_alpha) // store difference from the previous pixel
+            {
+                flag = 0x80;
+                for (int i = pixels.Length-1; i >= depth; --i)
+                    pixels[i] -= pixels[i-depth];
+            }
+            var packed = Pack (pixels);
+            using (var writer = new BinaryWriter (file, Encoding.ASCII, true))
+            {
+                writer.Write ((byte)'Y');
+                writer.Write ((byte)'B');
+                writer.Write (flag);
+                writer.Write ((byte)depth);
+                writer.Write (packed.Length);
+                writer.Write (0);
+                writer.Write ((ushort)width);
+                writer.Write ((ushort)height);
+                writer.Write (packed);
+            }
+        }
+
+        static byte[] Pack (byte[] input)
+        {
+            const int Window = 0x4000, MaxMatch = 0x1000, MaxChain = 64, HashSize = 0x8000;
+            var head = new int[HashSize];
+            var prev = new int[Window];
+            for (int i = 0; i < head.Length; ++i)
+                head[i] = -1;
+            var output = new MemoryStream();
+            var group = new byte[1 + 8 * 3]; // control byte followed by up to 8 tokens
+            int group_length = 1;
+            int bit = 0x80;
+            int pos = 0;
+            while (pos < input.Length)
+            {
+                int length = 0, distance = 0;
+                if (pos + 3 <= input.Length)
+                {
+                    int max_length = Math.Min (MaxMatch, input.Length - pos);
+                    int chain = MaxChain;
+                    for (int match = head[Hash (input, pos)];
+                         match >= 0 && pos - match <= Window && chain > 0;
+                         match = prev[match & (Window-1)], --chain)
+                    {
+                        int n = 0;
+                        while (n < max_length && input[match+n] == input[pos+n])
+                            ++n;
+                        if (n > length)
+                        {
+                            length = n;
+                            distance = pos - match;
+                            if (n == max_length)
+                                break;
+                        }
+                    }
+                }
+                if (length < 3 || (3 == length && distance > 0x400))
+                {
+                    group[group_length++] = input[pos];
+                    length = 1;
+                }
+                else
+                {
+                    group[0] |= (byte)bit;
+                    int offset = distance - 1;
+                    if (length <= 4 && distance <= 32)
+                    {
+                        group[group_length++] = (byte)(offset << 2 | (length - 2));
+                    }
+                    else if (length <= 18 && distance <= 0x400)
+                    {
+                        int code = offset << 4 | (length - 3);
+                        group[group_length++] = (byte)(0x80 | code >> 8);
+                        group[group_length++] = (byte)code;
+                    }
+                    else
+                    {
+                        byte length_code;
+                        if (length >= 0x1000)
+                        {
+                            length = 0x1000;
+                            length_code = 0xFF;
+                        }
+                        else if (length >= 0x400)
+                        {
+                            length = 0x400;
+                            length_code = 0xFE;
+                        }
+                        else
+                        {
+                            length = Math.Min (length, 0x100);
+                            length_code = (byte)(length - 3);
+                        }
+                        group[group_length++] = (byte)(0xC0 | offset >> 8);
+                        group[group_length++] = (byte)offset;
+                        group[group_length++] = length_code;
+                    }
+                }
+                for (int end = pos + length; pos < end; ++pos)
+                {
+                    if (pos + 3 <= input.Length)
+                    {
+                        int hash = Hash (input, pos);
+                        prev[pos & (Window-1)] = head[hash];
+                        head[hash] = pos;
+                    }
+                }
+                bit >>= 1;
+                if (0 == bit)
+                {
+                    output.Write (group, 0, group_length);
+                    group[0] = 0;
+                    group_length = 1;
+                    bit = 0x80;
+                }
+            }
+            if (group_length > 1)
+                output.Write (group, 0, group_length);
+            return output.ToArray();
+        }
+
+        static int Hash (byte[] data, int pos)
+        {
+            return ((data[pos] << 10) ^ (data[pos+1] << 5) ^ data[pos+2]) & 0x7FFF;
         }
 
         public override ImageMetaData ReadMetaData (IBinaryStream stream)
