@@ -260,6 +260,8 @@
     <Compile Include="Witch\ArcPCD.cs" />
     <Compile Include="Witch\ArcVBD.cs" />
     <Compile Include="Yaneurao\ArcDAT.cs" />
+    <Compile Include="FourNine\ArcDLB.cs" />
+    <Compile Include="FourNine\ImageP.cs" />
     <Compile Include="Factor\ArcRES.cs" />
     <Compile Include="Gsx\ArcK3.cs" />
     <Compile Include="Gsx\ImageK2.cs" />

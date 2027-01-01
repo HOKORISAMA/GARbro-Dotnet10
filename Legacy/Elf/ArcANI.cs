@@ -33,7 +33,7 @@ namespace GameRes.Formats.Elf
             int count = file.View.ReadByte (0);
             if (0 == count)
                 return null;
-            uint table_size = 1u + (count + 2u) * 2u;
+            uint table_size = (uint)(1 + (count + 2) * 2);
             if (table_size >= file.MaxOffset)
                 return null;
             uint frames_end = file.View.ReadUInt16 (1);
